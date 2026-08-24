@@ -42,7 +42,9 @@ scheduler = AsyncIOScheduler(timezone=pytz.utc)
 
 class QuizStates(StatesGroup):
     weight = State()
+    waiting_for_custom_weight = State()  # Для ручного ввода веса
     lifting_height = State()
+    waiting_for_custom_height = State()  # Для ручного ввода высоты
     phone = State()
     
 async def send_reminder(bot_instance, user_id: int):
@@ -130,7 +132,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         one_time_keyboard=True
     )
     await message.answer(
-        "Приветствуем! Этот бот рассчитает стоимость козлового крана.",
+        "Приветствуем! Этот бот рассчитает стоимость электрической тали.",
         reply_markup=start_kb
     )
 
@@ -146,16 +148,39 @@ async def start_quiz(message: Message, state: FSMContext):
             [KeyboardButton(text="1 тонна"), KeyboardButton(text="2 тонны")],
             [KeyboardButton(text="3,2 тонны"), KeyboardButton(text="5 тонн")],
             [KeyboardButton(text="6,3 тонны"), KeyboardButton(text="10 тонн")],
-            [KeyboardButton(text="12,5 тонн"), KeyboardButton(text="16 тонн")]
+            [KeyboardButton(text="12,5 тонн"), KeyboardButton(text="16 тонн")],
+            [KeyboardButton(text='Другой')]
         ],
         resize_keyboard=True
     )
-    await message.answer("Шаг 1 из 3:\nУкажите грузоподъемность крана:", reply_markup=weight_kb)
+    await message.answer("Шаг 1 из 3:\nУкажите грузоподъемность:", reply_markup=weight_kb)
     
 # ШАГ 3: Квиз - Высота пролёта 
 @dp.message(QuizStates.weight)
-async def process_lifting_height(message: Message, state: FSMContext):
-    await state.update_data(chosen_weight=message.text)
+@dp.message(QuizStates.waiting_for_custom_weight)
+async def process_weight(message: Message, state: FSMContext):
+    text = message.text.strip()
+    current_state = await state.get_state()
+    
+    if current_state == QuizStates.weight.state:
+        available_buttons = ["0,25 тонн", "0,5 тонн", "1 тонна", "2 тонны", 
+                             "3,2 тонны","5 тонн","6,3 тонны"
+                             "10 тонн", "12,5 тонн", "16 тонн", "Другой"]
+        if text not in available_buttons:
+            return await message.answer("Пожалуйста, выберите один из вариантов на кнопках или нажмите 'Другой':")
+
+    # 1. Если нажали кнопку "Другой"
+    if text == "Другой":
+        await state.set_state(QuizStates.waiting_for_custom_weight)
+        return await message.answer("Введите грузоподъемность числом (в тоннах):", reply_markup=ReplyKeyboardRemove())
+
+    # 2. Если это ручной ввод текста — делаем валидацию
+    
+    if current_state == QuizStates.waiting_for_custom_weight.state:
+        if not text.isdigit():
+            return await message.answer("Пожалуйста, введите только число (например: 15):")
+        text = f"{text} т" # Форматируем для БД
+    await state.update_data(chosen_weight=text)
     await state.set_state(QuizStates.lifting_height)
     await update_db_status(message.from_user.id, "lifting_height") # Фиксируем шаг в БД
     
@@ -163,16 +188,39 @@ async def process_lifting_height(message: Message, state: FSMContext):
         keyboard=[
             [KeyboardButton(text="3 метра"), KeyboardButton(text="6 метров")],
             [KeyboardButton(text="9 метров"), KeyboardButton(text="12 метров")],
-            [KeyboardButton(text="18 метров"), KeyboardButton(text="24 метра")]
+            [KeyboardButton(text="18 метров"), KeyboardButton(text="24 метра")],
+            [KeyboardButton(text="Другой")], 
         ],
         resize_keyboard=True
     )
     await message.answer("Шаг 2 из 3:\nУкажите высоту подъёма (в метрах):", reply_markup=lifting_height_kb)
 
 # ШАГ 4: Квиз - Длина (Здесь включается таймер догрева)
-@dp.message(QuizStates.lifting_height)
+@dp.message(QuizStates.lifting_height, F.text)
+@dp.message(QuizStates.waiting_for_custom_height, F.text)
 async def process_length(message: Message, state: FSMContext):
-    await state.update_data(chosen_lifting_height=message.text)
+    # await state.update_data(chosen_length=message.text)
+    text = message.text.strip()
+    current_state = await state.get_state()
+
+    # 1. ЗАЩИТА: Проверка кнопок высоты
+    if current_state == QuizStates.lifting_height.state:
+        available_buttons = ["6 метров", "9 метров", "3 метра", "12 метров", '18 метров', '24 метра', "Другой"]
+        if text not in available_buttons:
+            return await message.answer("Пожалуйста, выберите высоту на клавиатуре бота:")
+
+    if text == "Другой":
+        if current_state == QuizStates.lifting_height.state:
+            await state.set_state(QuizStates.waiting_for_custom_height)
+            return await message.answer("Введите высоту числом:", reply_markup=ReplyKeyboardRemove())
+    
+    if current_state == QuizStates.waiting_for_custom_height.state:
+        if text.lower() != "другой" and not text.isdigit():
+            return await message.answer("Пожалуйста, введите высоту числом:")
+        if text.isdigit():
+            text = f"{text} м"
+            
+    await state.update_data(chosen_lifting_height=text)
     await state.set_state(QuizStates.phone)
     
     user_id = message.from_user.id
